@@ -4,6 +4,9 @@
 # Local datasets
 datasets/
 
+# Local experiment runs. Curated tables and figures belong in docs/assets/.
+/outputs/
+
 # Virtual environments
 .venv/
 .venv-*/
@@ -47,4 +50,3 @@ outputs/dna_gencoder_*/**/artifacts/
 wandb/
 **/wandb/
 *.wandb
-
