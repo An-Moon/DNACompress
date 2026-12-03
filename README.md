@@ -2,9 +2,9 @@
 
 **用无损压缩检验基因组语言模型对序列尺度统计信息的利用。**
 
-[主要结果](#主要结果) · [实验设计](#实验设计) · [原始基线](#原始基线) · [复现实验](#复现实验) · [共享范围](#共享范围)
+[主要结果](#主要结果) · [方法](#方法) · [实验设计](#实验设计) · [基线与局部分析](#基线与局部分析) · [复现实验](#复现实验)
 
-DNACompress 提供两套相互关联的实验。原始工作实现了 MEGABYTE 窗口式无损压缩，并在 DNACorpus 上与 GECO2 等方法比较。后续工作把压缩作为信息论探针，在相同位置比较独立窗口 gLM 与 gLM + STAP 的预测码长，检验扩大窗口能在多大程度上替代跨窗口统计。
+DNACompress 将窗口式无损压缩、统计预测和上下文长度实验整合为一个研究框架。项目在 DNACorpus 上比较 MEGABYTE、Carbon、Evo2 和 GECO2 的压缩表现，并用预测码长衡量基因组语言模型（gLM）和跨窗口统计预测器（STAP）的互补性。
 
 ## 主要结果
 
@@ -24,24 +24,54 @@ bpb 为目标概率估算的 bits per base，越低越好。每条来源先平�
 
 **运行成本。** 从 8,192 到 131,072 bp，历史运行中 STAP 的墙钟成本由 3.79 增至 5.28 s/Mbp，Carbon 由 318.09 增至 425.58，Evo2 由 133.49 增至 181.93。五个窗口上的 `STAP 时间 / gLM 时间` 分别为 Carbon 的 1.16%–1.30% 和 Evo2 的 2.72%–2.90%。这些是 CPU STAP 与 GPU gLM 的概率 trace 生成墙钟时间，包含启动和加载，融合与重排另计。比值估计的是串行追加 STAP 概率生成的成本。
 
+## 方法
+
+### 学习式 LM 压缩
+
+MEGABYTE 窗口式压缩将 DNA 序列切成互不重叠的窗口。语言模型根据窗口内已知前缀给出下一个符号的概率，算术编码器据此将实际符号编码成比特流。解码端使用相同的模型、窗口边界和概率计算过程，逐步恢复符号，再按原顺序拼接窗口。
+
+![独立窗口的语言模型概率预测、算术编码与解码流程](docs/assets/lm_window_codec_diagram.png)
+
+独立窗口之间无需传递模型状态，因而可以并行推理。对一个给定窗口，模型在推理时只能利用该窗口已知的前缀，以及预训练中学到的规律。GECO2 则沿序列维护自适应上下文统计，已处理区域里的重复模式可以影响后续预测。这两种处理方式的差异提出了我们的实验问题：如果保持独立窗口推理，单纯扩大窗口能在多大程度上获得跨窗口统计带来的收益？
+
+### STAP：跨窗口共享统计
+
+STAP 将对齐窗口视为矩阵的行，按列深度推进。预测第 `d` 列时，每个窗口仍从自己的前缀构造上下文，但各窗口查询同一套统计表。统计表此时只包含所有窗口深度小于 `d` 的观测。**先为整列生成概率，再用该列的真实碱基更新计数**，因此同一深度的窗口不会相互泄露目标碱基。
+
+统计预测器混合多个固定阶数的上下文专家。低阶上下文使用稠密计数表，高阶上下文可使用哈希表，部分专家还利用反向互补统计或容错上下文。跨窗口共享的是这些在线统计量，gLM 仍按独立窗口推理。
+
+### 概率融合与码长
+
+对于相同位置的目标碱基 $x$，用每个窗口当前的 gLM 权重 $w$ 混合两路概率：
+
+$$
+p_{\mathrm{mix}}(x) = w\,p_{\mathrm{gLM}}(x) + (1-w)\,p_{\mathrm{STAP}}(x).
+$$
+
+每个窗口的初始权重为 0.5。当前位置完成评分后，在线 Hedge 根据两路模型对已观察碱基给出的概率更新该窗口的下一步权重。主实验将共同评分位置上的 $-\log_2 p(x)$ 取平均，以 bpb 衡量预测码长。这样可以把对同一序列的概率建模改进，与真实编码流程中的文件头、概率量化和编码开销分开度量。
+
 ## 实验设计
 
 1. **固定序列，改变窗口。** 在每条来源的前、中、后三个坐标分层内用固定随机种子取连续片段。用嵌套窗口覆盖同一批碱基，并使用固定的共同评分掩码。
 2. **对齐两路预测。** gLM 独立处理每个窗口。STAP 沿窗口深度推进，预测某一深度时，只使用各窗口更早深度积累的共享统计。
-3. **比较同一位置的码长。** 对两路目标碱基概率做在线 Hedge 融合，并比较 gLM 单独与融合后的预测码长。窗口实验的理论 bpb 与原始编码实验的 bitstream 指标分别报告。
+3. **比较同一位置的码长。** 对两路目标碱基概率做在线 Hedge 融合，并比较 gLM 单独与融合后的预测码长。项目分别报告窗口实验的理论 bpb 和实际编码的比特流指标。
 
-## 原始基线
+## 基线与局部分析
 
-MEGABYTE 实验沿用 **概率预测 → 算术编码 → 解码还原** 的流程，并保留 GECO2 基线。DNACorpus 上，原始 MEGABYTE 的优势随来源变化，例如 EsCo 的 bpb 为 1.164 对 GECO2 的 1.893，而 OrSa 为 1.879 对 1.620。这些结果来自原始基线协议，与上面的对齐窗口扫描分别解读。
+DNACorpus 基线的相对表现随来源变化。例如在 EsCo 上，MEGABYTE 和 GECO2 的 bpb 分别为 1.164 和 1.893，在 OrSa 上则分别为 1.879 和 1.620。全序列基线用于比较压缩方法，对齐窗口扫描用于检验同一模型在不同窗口长度下的 STAP 增益。
+
+### 从 OrSa 的位置曲线到窗口长度实验
+
+在 OrSa 的全序列位置码长曲线中，独立窗口模型的码长在较长区段上相对平稳，GECO2 的码长随区段变化更明显。抽样区域的 Carbon、Evo2、MEGABYTE 和 GECO2 对比进一步展示了不同预测器在同一区间的表现。窗口长度实验据此检验跨窗口统计的贡献，在固定片段上逐步扩大 gLM 窗口，并测量加入 STAP 后的剩余增益。
 
 <details>
-<summary>查看原始 MEGABYTE 与 GECO2 对比图</summary>
+<summary>OrSa 位置码长与区域对比</summary>
 
-![原始 DNACorpus MEGABYTE 与 GECO2 压缩率对比](docs/assets/megabyte_vs_geco2_bpb.png)
+![OrSa 全序列的位置码长曲线](docs/assets/orsa_long_context_bpb_curve.png)
+
+![OrSa 抽样区域的多模型码长对比](docs/assets/orsa_combined_region_bpb_curve.png)
 
 </details>
-
-完整的训练、压缩、权重来源和历史结果说明见 [YellowPerson792/DNACompress 原始 README](https://github.com/YellowPerson792/DNACompress/blob/91fefbb/README.md)。
 
 ## 复现实验
 
@@ -49,7 +79,7 @@ MEGABYTE 实验沿用 **概率预测 → 算术编码 → 解码还原** 的流�
 |---|---|
 | 训练或恢复 MEGABYTE | [训练入口](scripts/run_dna_training.py) · [实验配置](configs/) |
 | 运行真实压缩和解压 | [DNACorpus](scripts/run_dna_compression.py) · [OpenGenome2](scripts/run_dna_compression_opengenome2.py) · [回环验证](scripts/run_megabyte_window_roundtrip.py) |
-| 重跑原始基线与融合 | [GECO2 基线](scripts/run_geco2_dnacorpus_baseline.py) · [区域对比](scripts/run_dna_region_bpb_probe.py) · [全序列融合](scripts/run_fused_dnacorpus_full_compression.py) |
+| 运行基线与融合 | [GECO2 基线](scripts/run_geco2_dnacorpus_baseline.py) · [区域对比](scripts/run_dna_region_bpb_probe.py) · [全序列融合](scripts/run_fused_dnacorpus_full_compression.py) |
 | 跑窗口长度扫描 | [窗口实验入口](scripts/run_dnacorpus_context_length_probe.py) · [概率 trace 入口](scripts/run_probability_trace.py) |
 | 复用已有 trace 或分析结果 | [离线融合](scripts/run_fusion_from_traces.py) · [片段数稳健性](scripts/run_segment_count_robustness_probe.py) · [窗口结果绘图](scripts/plot_dnacorpus_context_length_probe.py) |
 
@@ -71,7 +101,3 @@ python scripts/run_dnacorpus_context_length_probe.py \
 核对 `region_manifest.json` 后，去掉 `--prepare-only`，传入 `--models stap --python "$(command -v python)"` 可运行 CPU 统计预测。Carbon 使用 `--models carbon --carbon-local-path <权重目录> --carbon-batch-size 1`。Evo2 优化路径使用 `--models evo2_optimized --evo2-python <解释器> --evo2-local-path <权重文件> --evo2-batch-size 1 --evo2-use-kernels --evo2-ungated-hcs-kernel`。运行时显式指定 `--python`，其他来源使用对应实验的输入版本和片段长度。更多环境和 trace 说明见 [窗口实验记录](docs/CONTEXT_LENGTH_PROBE.md)。
 
 </details>
-
-## 共享范围
-
-组内共享内容为实验代码、配置、文档、汇总 CSV 和可视化。原始序列、抽样片段、模型权重、逐位置概率 trace 和运行日志在本地保存。新增汇总结果放在 `docs/assets/`，并标明数据版本、实验协议和聚合口径。
