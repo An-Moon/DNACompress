@@ -1,0 +1,52 @@
+# Local editor settings
+.vscode/
+
+# Local datasets
+datasets/
+
+# Local experiment runs. Curated tables and figures belong in docs/assets/.
+/outputs/
+
+# Virtual environments
+.venv/
+.venv-*/
+.venv_*/
+venv/
+env/
+.conda_*/
+
+# Python cache / bytecode
+*.py[cod]
+__pycache__/
+*.egg-info/
+
+**/*.pt
+**/*.npz
+**/*.fpzip
+**/__pycache__/
+**/__pycache__/**
+**/*.mbw
+**/*.safetensors
+
+# Local model checkpoints and Hugging Face download cache
+third_party/megaDNA/checkpoints/
+
+# Generated GenCoder artifacts / temporary PDF page renders
+tmp_gencoder_pages/
+outputs/dna_gencoder_*/**/artifacts/
+
+# Generated position-level plots
+**/position_bits_curves/**/*.png
+**/position_bits_curves/**/*.jpg
+**/position_bits_curves/**/*.jpeg
+**/position_bits_curves/**/*.svg
+**/position_bits_curves/**/*.pdf
+**/individual_windows/*.png
+**/fused_lm_nc_prefix_orsa_3072w8192_seed12345/**
+**/*.gz
+**/*.fasta
+
+# Weights & Biases local run artifacts
+wandb/
+**/wandb/
+*.wandb
